@@ -41,6 +41,42 @@ class WorkLog:
         return cls(date, project, amount, description)
 
 
+def duration_to_minutes(hours: str, minutes: str) -> int:
+    """Validate the h/min form and return the CSV's total minutes."""
+    values = []
+    for value, label in ((hours, "Hours"), (minutes, "Minutes")):
+        value = value.strip() or "0"
+        if not re.fullmatch(r"[0-9]+", value):
+            raise ValueError(f"{label}は0以上の整数を入力してください。")
+        try:
+            values.append(int(value))
+        except ValueError as exc:
+            raise ValueError(f"{label}の数値が大きすぎます。") from exc
+    hours_value, minutes_value = values
+    if minutes_value > 59:
+        raise ValueError("Minutesは0～59の整数を入力してください。")
+    total = hours_value * 60 + minutes_value
+    if total == 0:
+        raise ValueError("Work Timeは1分以上を入力してください。")
+    return total
+
+
+def split_minutes(minutes: int) -> tuple[int, int]:
+    return divmod(minutes, 60)
+
+
+def decimal_hours(minutes: int) -> str:
+    # Round to hundredths using integers, avoiding float precision/overflow.
+    hundredths = (minutes * 100 + 30) // 60
+    hours, fraction = divmod(hundredths, 100)
+    return f"{hours}.{fraction:02d}".rstrip("0").rstrip(".")
+
+
+def format_time(minutes: int) -> str:
+    hours, remainder = split_minutes(minutes)
+    return f"{hours} h {remainder} min ({decimal_hours(minutes)}h)"
+
+
 def format_total(minutes: int) -> str:
-    hours, remainder = divmod(minutes, 60)
-    return f"Total: {minutes} min ({hours}h {remainder}m)"
+    hours, remainder = split_minutes(minutes)
+    return f"Total: {hours}h {remainder}m ({decimal_hours(minutes)}h)"

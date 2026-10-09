@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from panda_work_log.models import WorkLog, format_total, validate_date
+from panda_work_log.models import WorkLog, duration_to_minutes, format_time, format_total, validate_date
 from panda_work_log.service import WorkLogService
 from panda_work_log.storage import FileStorage, StorageError
 
@@ -27,6 +27,66 @@ class WorkLogTests(unittest.TestCase):
     def test_first_start_has_no_logs_or_projects(self):
         self.assertEqual(self.service.logs, [])
         self.assertEqual(self.service.projects, [])
+
+    def test_duration_conversion(self):
+        for hours, minutes, expected in (("0", "45", 45), ("1", "30", 90), ("2", "00", 120), ("", "45", 45), ("2", "", 120), (" 1 ", " 59 ", 119)):
+            with self.subTest(hours=hours, minutes=minutes):
+                self.assertEqual(duration_to_minutes(hours, minutes), expected)
+
+    def test_time_display(self):
+        for minutes, total, row in (
+            (450, "7h 30m (7.5h)", "7 h 30 min (7.5h)"),
+            (375, "6h 15m (6.25h)", "6 h 15 min (6.25h)"),
+            (480, "8h 0m (8h)", "8 h 0 min (8h)"),
+            (380, "6h 20m (6.33h)", "6 h 20 min (6.33h)"),
+            (90, "1h 30m (1.5h)", "1 h 30 min (1.5h)"),
+            (0, "0h 0m (0h)", "0 h 0 min (0h)"),
+        ):
+            with self.subTest(minutes=minutes):
+                self.assertEqual(format_total(minutes), "Total: " + total)
+                self.assertEqual(format_time(minutes), row)
+
+    def test_project_rename_changes_matching_logs_only(self):
+        self.service.add(self.log())
+        self.service.add(self.log(day="2026.10.06"))
+        self.service.add(self.log(project="広告動画案件2"))
+        self.service.rename_project("広告動画案件", " 新しい案件 ")
+        restarted = WorkLogService(self.storage)
+        self.assertEqual(restarted.projects, ["新しい案件", "広告動画案件2"])
+        self.assertEqual([log.project for log in restarted.logs], ["新しい案件", "新しい案件", "広告動画案件2"])
+        self.assertEqual([log.minutes for log in restarted.logs], [90, 90, 90])
+
+    def test_project_delete_preserves_logs_and_stays_deleted(self):
+        self.service.add(self.log())
+        before = self.storage.logs_path.read_bytes()
+        self.service.delete_project("広告動画案件")
+        self.assertEqual(self.storage.logs_path.read_bytes(), before)
+        restarted = WorkLogService(self.storage)
+        self.assertEqual(restarted.projects, [])
+        self.assertEqual(restarted.logs, [self.log()])
+        restarted.add(self.log(project="別案件"))
+        self.assertEqual(WorkLogService(self.storage).projects, ["別案件"])
+        restarted.add(self.log())
+        self.assertEqual(WorkLogService(self.storage).projects, ["別案件", "広告動画案件"])
+
+    def test_project_validation_and_failed_save(self):
+        self.service.add(self.log())
+        self.service.add(self.log(project="別案件"))
+        for old, new in (("広告動画案件", ""), ("広告動画案件", "別案件"), ("存在しない", "新規")):
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                self.service.rename_project(old, new)
+        with patch.object(self.storage, "save_projects", side_effect=StorageError("locked")):
+            with self.assertRaises(StorageError):
+                self.service.rename_project("広告動画案件", "変更先")
+            with self.assertRaises(StorageError):
+                self.service.delete_project("広告動画案件")
+        self.assertEqual(self.service.projects, ["広告動画案件", "別案件"])
+        self.assertEqual(self.service.logs[0].project, "広告動画案件")
+
+    def test_invalid_duration(self):
+        for hours, minutes in (("", ""), ("0", "0"), ("-1", "5"), ("1", "-1"), ("abc", "5"), ("1", "abc"), ("1", "60"), ("1.5", "5"), ("1", "1.5"), ("1", "９"), ("9" * 5000, "1")):
+            with self.subTest(hours=hours, minutes=minutes), self.assertRaises(ValueError):
+                duration_to_minutes(hours, minutes)
 
     def test_input_validation(self):
         for invalid in ("", "abc", "0", "-1", "1.5", "+2", "９０"):
@@ -55,7 +115,7 @@ class WorkLogTests(unittest.TestCase):
         self.service.add(self.log(project="社内作業", minutes="30"))
         self.service.add(self.log(day="2026.10.04", minutes="10"))
         rows = self.service.for_date("2026.10.05")
-        self.assertEqual(format_total(sum(log.minutes for _, log in rows)), "Total: 165 min (2h 45m)")
+        self.assertEqual(format_total(sum(log.minutes for _, log in rows)), "Total: 2h 45m (2.75h)")
         self.assertEqual(self.service.for_date("2026.10.06"), [])
         self.assertEqual(self.service.projects, ["広告動画案件", "社内作業"])
         self.assertEqual(json.loads(self.storage.projects_path.read_text(encoding="utf-8"))["projects"], self.service.projects)
